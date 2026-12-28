@@ -1,0 +1,8 @@
+# Arquivos temporários e cache do Godot 4
+.godot/
+*.translation
+
+# Arquivos temporários do seu plugin
+addons/auto_translator/entrada.json
+addons/auto_translator/mapa.json
+__pycache__/
