@@ -551,6 +551,8 @@ class TradutorProjetoGodot:
         self.conteudos_arquivos = {}
 
     def _traduzir_em_lote(self, lista_textos):
+        from concurrent.futures import ThreadPoolExecutor
+
         unicos = []
         for t in lista_textos:
             t_limpo = t.strip()
@@ -560,24 +562,32 @@ class TradutorProjetoGodot:
         if not unicos:
             return
 
-        tamanho_bloco = 50
-        for i in range(0, len(unicos), tamanho_bloco):
-            bloco = unicos[i:i + tamanho_bloco]
+        print(f"Traduzindo {len(unicos)} itens...", flush=True)
+
+        # 1. Tenta lote único no Google Translator
+        try:
+            tradutor = GoogleTranslator(source='pt', target=self.idioma_destino)
+            resultados = tradutor.translate_batch(unicos)
+            for orig, trad in zip(unicos, resultados):
+                self.cache_traducoes[orig] = trad if trad else orig
+            print("Tradução em lote concluída!", flush=True)
+            return
+        except Exception as e:
+            print(f"Lote falhou ({e}), traduzindo em paralelo...", flush=True)
+
+        # 2. Fallback paralelo rápido (8 requisições simultâneas)
+        def traduzir_um(texto):
             try:
-                tradutor_google = GoogleTranslator(source='pt', target=self.idioma_destino)
-                resultados = tradutor_google.translate_batch(bloco)
-                for orig, trad in zip(bloco, resultados):
-                    self.cache_traducoes[orig] = trad if trad else orig
-                time.sleep(0.3)
+                return texto, GoogleTranslator(source='pt', target=self.idioma_destino).translate(texto)
             except Exception:
-                tradutor_reserva = MyMemoryTranslator(source='pt-BR', target='en-US')
-                for item in bloco:
-                    try:
-                        time.sleep(0.4)
-                        trad = tradutor_reserva.translate(item)
-                        self.cache_traducoes[item] = trad if trad else item
-                    except Exception:
-                        self.cache_traducoes[item] = item
+                return texto, texto
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            for idx, (orig, trad) in enumerate(executor.map(traduzir_um, unicos), 1):
+                self.cache_traducoes[orig] = trad if trad else orig
+                if idx % 10 == 0 or idx == len(unicos):
+                    print(f"Progresso: {idx}/{len(unicos)}", flush=True)
+
 
     def _remover_acentos(self, texto):
         return ''.join(
@@ -636,13 +646,17 @@ class TradutorProjetoGodot:
         lista_nos = dados_entrada.get("nos", [])
         lista_arquivos = dados_entrada.get("arquivos", [])
 
+        print(f"Lendo scripts em: {caminho_projeto}", flush=True)
         todos_identificadores = set()
         todos_textos = []
         self.conteudos_arquivos = {}
 
-        for raiz, _, arquivos in os.walk(caminho_projeto):
-            if "addons" in raiz.split(os.sep) or ".godot" in raiz.split(os.sep):
-                continue
+        pastas_ignoradas = {"addons", ".godot", ".git", "venv", "env", "__pycache__", "builds", "export"}
+
+        for raiz, dirs, arquivos in os.walk(caminho_projeto):
+            # Impede o os.walk de entrar em pastas pesadas ou ocultas
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in pastas_ignoradas]
+
             for arq in arquivos:
                 if arq.endswith(".gd"):
                     caminho_completo = os.path.join(raiz, arq)
@@ -652,6 +666,8 @@ class TradutorProjetoGodot:
                         nomes, textos = self._extrair_itens_do_codigo(codigo)
                         todos_identificadores.update(nomes)
                         todos_textos.extend(textos)
+
+        print(f"Encontrados {len(self.conteudos_arquivos)} scripts .gd, {len(lista_nos)} nós e {len(lista_arquivos)} arquivos.", flush=True)
 
         frases_nos = {}
         for no in lista_nos:
@@ -698,60 +714,17 @@ class TradutorProjetoGodot:
 
         return itens_revisao
 
-    def salvar_scripts_no_projeto(self, mapa_final):
-        identificadores_ordenados = sorted(
-            mapa_final.items(),
-            key=lambda item: len(item[0]),
-            reverse=True
-        )
 
-        for caminho_orig, codigo_orig in self.conteudos_arquivos.items():
-            linhas_traduzidas = []
-            for linha in codigo_orig.splitlines():
-                comentario = ""
-                if "#" in linha:
-                    partes = re.split(r'(#(?=(?:[^"]*"[^"]*")*[^"]*$)(?=(?:[^\']*\'[^\']*\')*[^\']*$))', linha, maxsplit=1)
-                    if len(partes) == 3:
-                        linha_codigo = partes[0]
-                        texto_comentario = partes[2].strip()
-                        trad_coment = self.cache_traducoes.get(texto_comentario, texto_comentario)
-                        comentario = f" # {trad_coment}" if texto_comentario else " #"
-                    else:
-                        linha_codigo = linha
-                else:
-                    linha_codigo = linha
-
-                strings_salvas = []
-
-                def substituir_string(match):
-                    aspas = match.group(1)
-                    conteudo = match.group(2)
-                    if conteudo.startswith(("res://", "user://", "$", "%", "/")) or ("_" in conteudo and " " not in conteudo):
-                        traduzida = conteudo
-                    else:
-                        traduzida = self.cache_traducoes.get(conteudo.strip(), conteudo)
-                    marcador = f"TOKENSTR{len(strings_salvas)}END"
-                    strings_salvas.append(f"{aspas}{traduzida}{aspas}")
-                    return marcador
-
-                linha_sem_strings = re.sub(r'(["\'])(.*?)\1', substituir_string, linha_codigo)
-
-                for original, traduzido in identificadores_ordenados:
-                    padrao = rf'(?<![a-zA-ZÀ-ÿ0-9_]){re.escape(original)}(?![a-zA-ZÀ-ÿ0-9_])'
-                    linha_sem_strings = re.sub(padrao, traduzido, linha_sem_strings)
-
-                for idx, str_original in enumerate(strings_salvas):
-                    linha_sem_strings = linha_sem_strings.replace(f"TOKENSTR{idx}END", str_original)
-
-                linhas_traduzidas.append(linha_sem_strings + comentario)
-
-            with open(caminho_orig, 'w', encoding='utf-8') as f:
-                f.write("\n".join(linhas_traduzidas))
+    
 
 def abrir_interface_revisao(tradutor, itens_revisao, caminho_saida_json):
     root = tk.Tk()
     root.title("Revisão de Tradução - Godot Project")
     root.geometry("700x500")
+    root.lift()
+    root.attributes("-topmost", True)
+    root.after_idle(root.attributes, "-topmost", False)
+
 
     lbl_info = tk.Label(root, text="Dê um duplo clique na coluna 'Tradução' para editar qualquer nome antes de aplicar:", pady=8)
     lbl_info.pack()
@@ -831,6 +804,7 @@ def abrir_interface_revisao(tradutor, itens_revisao, caminho_saida_json):
 
 
 if __name__ == "__main__":
+    print("=== Iniciando motor tradutor ===", flush=True)
     if len(sys.argv) < 3:
         print("Este script deve ser executado pelo plugin do Godot.")
         sys.exit(1)
@@ -843,4 +817,56 @@ if __name__ == "__main__":
 
     tradutor = TradutorProjetoGodot(idioma_destino='en')
     itens = tradutor.processar_projeto(dados)
+    print("Abrindo janela de revisão...", flush=True)
     abrir_interface_revisao(tradutor, itens, caminho_saida)
+
+
+def salvar_scripts_no_projeto(self, mapa_final):
+        identificadores_ordenados = sorted(
+            mapa_final.items(),
+            key=lambda item: len(item[0]),
+            reverse=True
+        )
+
+        for caminho_orig, codigo_orig in self.conteudos_arquivos.items():
+            linhas_traduzidas = []
+            for linha in codigo_orig.splitlines():
+                comentario = ""
+                if "#" in linha:
+                    partes = re.split(r'(#(?=(?:[^"]*"[^"]*")*[^"]*$)(?=(?:[^\']*\'[^\']*\')*[^\']*$))', linha, maxsplit=1)
+                    if len(partes) == 3:
+                        linha_codigo = partes[0]
+                        texto_comentario = partes[2].strip()
+                        trad_coment = self.cache_traducoes.get(texto_comentario, texto_comentario)
+                        comentario = f" # {trad_coment}" if texto_comentario else " #"
+                    else:
+                        linha_codigo = linha
+                else:
+                    linha_codigo = linha
+
+                strings_salvas = []
+
+                def substituir_string(match):
+                    aspas = match.group(1)
+                    conteudo = match.group(2)
+                    if conteudo.startswith(("res://", "user://", "$", "%", "/")) or ("_" in conteudo and " " not in conteudo):
+                        traduzida = conteudo
+                    else:
+                        traduzida = self.cache_traducoes.get(conteudo.strip(), conteudo)
+                    marcador = f"TOKENSTR{len(strings_salvas)}END"
+                    strings_salvas.append(f"{aspas}{traduzida}{aspas}")
+                    return marcador
+
+                linha_sem_strings = re.sub(r'(["\'])(.*?)\1', substituir_string, linha_codigo)
+
+                for original, traduzido in identificadores_ordenados:
+                    padrao = rf'(?<![a-zA-ZÀ-ÿ0-9_]){re.escape(original)}(?![a-zA-ZÀ-ÿ0-9_])'
+                    linha_sem_strings = re.sub(padrao, traduzido, linha_sem_strings)
+
+                for idx, str_original in enumerate(strings_salvas):
+                    linha_sem_strings = linha_sem_strings.replace(f"TOKENSTR{idx}END", str_original)
+
+                linhas_traduzidas.append(linha_sem_strings + comentario)
+
+            with open(caminho_orig, 'w', encoding='utf-8') as f:
+                f.write("\n".join(linhas_traduzidas))
