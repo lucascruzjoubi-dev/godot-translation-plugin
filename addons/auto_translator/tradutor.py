@@ -545,48 +545,84 @@ IGNORAR_PALAVRAS = {
 }
 
 class TradutorProjetoGodot:
-    def __init__(self, idioma_destino='en'):
+    def __init__(self, idioma_destino='en', pasta_addon=""):
         self.idioma_destino = idioma_destino
-        self.cache_traducoes = {}
+        self.arquivo_cache = os.path.join(pasta_addon, "cache_traducoes.json") if pasta_addon else "cache_traducoes.json"
+        self.cache_traducoes = self._carregar_cache()
         self.conteudos_arquivos = {}
+
+    def _carregar_cache(self):
+        if os.path.exists(self.arquivo_cache):
+            try:
+                with open(self.arquivo_cache, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                return {}
+        return {}
+
+    def _salvar_cache(self):
+        try:
+            with open(self.arquivo_cache, "w", encoding="utf-8") as f:
+                json.dump(self.cache_traducoes, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
 
     def _traduzir_em_lote(self, lista_textos):
         from concurrent.futures import ThreadPoolExecutor
 
+        # Filtra apenas textos inéditos que ainda não estão no cache local
         unicos = []
         for t in lista_textos:
             t_limpo = t.strip()
-            if t_limpo and not t_limpo.isnumeric() and t_limpo not in self.cache_traducoes and t_limpo not in unicos:
+            if (
+                t_limpo
+                and len(t_limpo) > 1
+                and not t_limpo.isnumeric()
+                and t_limpo not in self.cache_traducoes
+                and t_limpo not in unicos
+            ):
                 unicos.append(t_limpo)
 
         if not unicos:
+            print("Tudo já estava no cache! 0 segundos na rede.", flush=True)
             return
 
-        print(f"Traduzindo {len(unicos)} itens...", flush=True)
+        print(f"Traduzindo {len(unicos)} itens inéditos em paralelo...", flush=True)
 
-        # 1. Tenta lote único no Google Translator
-        try:
-            tradutor = GoogleTranslator(source='pt', target=self.idioma_destino)
-            resultados = tradutor.translate_batch(unicos)
-            for orig, trad in zip(unicos, resultados):
-                self.cache_traducoes[orig] = trad if trad else orig
-            print("Tradução em lote concluída!", flush=True)
-            return
-        except Exception as e:
-            print(f"Lote falhou ({e}), traduzindo em paralelo...", flush=True)
+        # Divide em blocos de 40 linhas e dispara todos ao mesmo tempo
+        tamanho_bloco = 40
+        blocos = [unicos[i:i + tamanho_bloco] for i in range(0, len(unicos), tamanho_bloco)]
 
-        # 2. Fallback paralelo rápido (8 requisições simultâneas)
-        def traduzir_um(texto):
+        def processar_bloco(bloco):
+            texto_junto = "\n".join(bloco)
             try:
-                return texto, GoogleTranslator(source='pt', target=self.idioma_destino).translate(texto)
+                tradutor = GoogleTranslator(source='pt', target=self.idioma_destino)
+                resposta = tradutor.translate(texto_junto)
+                linhas = resposta.split("\n")
+                if len(linhas) == len(bloco):
+                    return list(zip(bloco, [l.strip() if l.strip() else o for o, l in zip(bloco, linhas)]))
             except Exception:
-                return texto, texto
+                pass
 
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            for idx, (orig, trad) in enumerate(executor.map(traduzir_um, unicos), 1):
-                self.cache_traducoes[orig] = trad if trad else orig
-                if idx % 10 == 0 or idx == len(unicos):
-                    print(f"Progresso: {idx}/{len(unicos)}", flush=True)
+            # Fallback rápido item por item se o bloco desalinhar
+            resultados = []
+            tradutor = GoogleTranslator(source='pt', target=self.idioma_destino)
+            for item in bloco:
+                try:
+                    t = tradutor.translate(item)
+                    resultados.append((item, t.strip() if t else item))
+                except Exception:
+                    resultados.append((item, item))
+            return resultados
+
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            for pares in executor.map(processar_bloco, blocos):
+                for orig, trad in pares:
+                    self.cache_traducoes[orig] = trad
+
+        # Salva no disco para as próximas execuções serem instantâneas
+        self._salvar_cache()
+        print("Tradução concluída e salva no cache!", flush=True)
 
 
     def _remover_acentos(self, texto):
@@ -604,8 +640,21 @@ class TradutorProjetoGodot:
     def _formatar_pascal_case(self, texto_traduzido):
         sem_acento = self._remover_acentos(texto_traduzido)
         palavras = re.sub(r'[^a-zA-Z0-9]', ' ', sem_acento).split()
-        resultado = ''.join(p.capitalize() for p in palavras)
+        
+        partes_formatadas = []
+        for p in palavras:
+            # Mantém siglas e termos como 2D, 3D, UI, HUD, NPC em maiúsculo
+            if p.upper() in {"2D", "3D", "UI", "HUD", "NPC", "HP", "MP", "XP", "AI", "BGM", "SFX"}:
+                partes_formatadas.append(p.upper())
+            else:
+                # Garante que '2d' colado no fim de uma palavra (ex: 'sprite2d') vire 'Sprite2D'
+                p_formatada = p[0].upper() + p[1:] if len(p) > 1 else p.upper()
+                p_formatada = re.sub(r'(\d)d$', r'\1D', p_formatada)
+                partes_formatadas.append(p_formatada)
+                
+        resultado = ''.join(partes_formatadas)
         return resultado if resultado else "TranslatedNode"
+
 
     def _extrair_itens_do_codigo(self, codigo):
         nomes = set()
@@ -712,6 +761,15 @@ class TradutorProjetoGodot:
                 itens_revisao.append(("Código", var, trad))
                 vistos.add(var)
 
+        for no in lista_nos:
+            # Ignora nomes padrão de classes do Godot (ex: Sprite2D, Area2D, Node2D)
+            if no.endswith(("2D", "3D")) and "_" not in no and no[0].isupper() and len(no.split()) == 1:
+                continue
+            frase = re.sub(r'([a-z])([A-Z])', r'\1 \2', no).replace("_", " ").strip()
+            frases_nos[no] = frase
+            todos_textos.append(frase)
+
+
         return itens_revisao
 
 
@@ -804,20 +862,18 @@ def abrir_interface_revisao(tradutor, itens_revisao, caminho_saida_json):
 
 
 if __name__ == "__main__":
-    print("=== Iniciando motor tradutor ===", flush=True)
     if len(sys.argv) < 3:
-        print("Este script deve ser executado pelo plugin do Godot.")
         sys.exit(1)
 
     caminho_entrada = sys.argv[1]
     caminho_saida = sys.argv[2]
+    pasta_do_addon = os.path.dirname(os.path.abspath(__file__))
 
     with open(caminho_entrada, 'r', encoding='utf-8') as f:
         dados = json.load(f)
 
-    tradutor = TradutorProjetoGodot(idioma_destino='en')
+    tradutor = TradutorProjetoGodot(idioma_destino='en', pasta_addon=pasta_do_addon)
     itens = tradutor.processar_projeto(dados)
-    print("Abrindo janela de revisão...", flush=True)
     abrir_interface_revisao(tradutor, itens, caminho_saida)
 
 
