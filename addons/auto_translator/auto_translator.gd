@@ -7,7 +7,7 @@ const CAMINHO_ENTRADA_JSON := PASTA_ADDON + "entrada.json"
 const CAMINHO_SAIDA_JSON := PASTA_ADDON + "mapa.json"
 
 # Coloque aqui o caminho exato do seu python.exe oficial (ou "python" se já arrumou o PATH)
-const CAMINHO_PYTHON_EXE := "C:/Users/Dell/AppData/Local/Programs/Python/Python312/python.exe"
+const CAMINHO_PYTHON_EXE := "C:/Users/Dell/AppData/Local/Programs/Python/Python313/python.exe"
 
 var dicionario_traducao: Dictionary = {}
 var botao_traduzir: Button
