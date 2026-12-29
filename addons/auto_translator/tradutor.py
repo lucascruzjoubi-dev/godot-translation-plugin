@@ -97,9 +97,6 @@ class TradutorProjetoGodot:
             pass
 
     def _traduzir_em_lote(self, lista_textos):
-        from concurrent.futures import ThreadPoolExecutor
-
-        # Filtra apenas textos inéditos que ainda não estão no cache local
         unicos = []
         for t in lista_textos:
             t_limpo = t.strip()
@@ -113,45 +110,52 @@ class TradutorProjetoGodot:
                 unicos.append(t_limpo)
 
         if not unicos:
-            print("Tudo já estava no cache! 0 segundos na rede.", flush=True)
+            print("Tudo já estava no cache!", flush=True)
             return
 
-        print(f"Traduzindo {len(unicos)} itens inéditos em paralelo...", flush=True)
+        print(f"Traduzindo {len(unicos)} itens via MyMemory...", flush=True)
+        tradutor_mm = MyMemoryTranslator(source='pt-BR', target='en-US')
 
-        # Divide em blocos de 40 linhas e dispara todos ao mesmo tempo
-        tamanho_bloco = 40
-        blocos = [unicos[i:i + tamanho_bloco] for i in range(0, len(unicos), tamanho_bloco)]
+        # Envia em blocos pequenos (MyMemory tem limite de 500 caracteres por requisição)
+        bloco_atual = []
+        tamanho_chars = 0
 
-        def processar_bloco(bloco):
-            texto_junto = "\n".join(bloco)
+        def enviar_bloco(itens):
+            texto_junto = "\n".join(itens)
             try:
-                tradutor = GoogleTranslator(source='pt', target=self.idioma_destino)
-                resposta = tradutor.translate(texto_junto)
+                resposta = tradutor_mm.translate(texto_junto)
                 linhas = resposta.split("\n")
-                if len(linhas) == len(bloco):
-                    return list(zip(bloco, [l.strip() if l.strip() else o for o, l in zip(bloco, linhas)]))
+                if len(linhas) == len(itens):
+                    for orig, trad in zip(itens, linhas):
+                        self.cache_traducoes[orig] = trad.strip() if trad.strip() else orig
+                    return
             except Exception:
                 pass
 
-            # Fallback rápido item por item se o bloco desalinhar
-            resultados = []
-            tradutor = GoogleTranslator(source='pt', target=self.idioma_destino)
-            for item in bloco:
+            # Fallback item por item se o bloco falhar
+            for orig in itens:
                 try:
-                    t = tradutor.translate(item)
-                    resultados.append((item, t.strip() if t else item))
+                    t = tradutor_mm.translate(orig)
+                    self.cache_traducoes[orig] = t.strip() if t else orig
+                    time.sleep(0.2)
                 except Exception:
-                    resultados.append((item, item))
-            return resultados
+                    self.cache_traducoes[orig] = orig
 
-        with ThreadPoolExecutor(max_workers=6) as executor:
-            for pares in executor.map(processar_bloco, blocos):
-                for orig, trad in pares:
-                    self.cache_traducoes[orig] = trad
+        for item in unicos:
+            if tamanho_chars + len(item) + 1 > 450 and bloco_atual:
+                enviar_bloco(bloco_atual)
+                time.sleep(0.4)
+                bloco_atual = []
+                tamanho_chars = 0
+            bloco_atual.append(item)
+            tamanho_chars += len(item) + 1
 
-        # Salva no disco para as próximas execuções serem instantâneas
+        if bloco_atual:
+            enviar_bloco(bloco_atual)
+
         self._salvar_cache()
-        print("Tradução concluída e salva no cache!", flush=True)
+        print("Tradução via MyMemory concluída e salva no cache!", flush=True)
+
 
 
     def _remover_acentos(self, texto):
