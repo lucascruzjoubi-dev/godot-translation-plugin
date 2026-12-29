@@ -8,6 +8,9 @@ import tkinter as tk
 from tkinter import ttk
 from deep_translator import GoogleTranslator, MyMemoryTranslator
 import argostranslate.translate
+import urllib.request
+import urllib.parse
+
 
 
 IGNORAR_PALAVRAS = {
@@ -117,33 +120,61 @@ class TradutorProjetoGodot:
                 callback_progresso(100, "Tudo carregado do cache! (100%)")
             return
 
-        # Carrega o motor offline PT -> EN direto na memória (muito rápido)
-        idiomas = argostranslate.translate.get_installed_languages()
-        pt = next((lang for lang in idiomas if lang.code == "pt"), None)
-        en = next((lang for lang in idiomas if lang.code == self.idioma_destino), None)
-        motor_offline = pt.get_translation(en) if (pt and en) else None
+        # Servidores públicos gratuitos do Lingva (não bloqueiam IP igual à API direta)
+        servidores = [
+            "https://lingva.ml",
+            "https://lunar.icu",
+            "https://plausibility.cloud"
+        ]
 
-        if not motor_offline:
-            print("ERRO: Pacote de idioma pt->en do Argos não encontrado!", flush=True)
-            return
+        def traduzir_texto_lingva(texto):
+            texto_codificado = urllib.parse.quote(texto, safe='')
+            for base_url in servidores:
+                if evento_cancelar and evento_cancelar.is_set():
+                    return texto
+                try:
+                    url = f"{base_url}/{self.idioma_destino}/{texto_codificado}"
+                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=6) as resp:
+                        dados = json.loads(resp.read().decode("utf-8"))
+                        if "translation" in dados and dados["translation"]:
+                            return dados["translation"].strip()
+                except Exception:
+                    continue
+            return texto
 
-        for idx, item in enumerate(unicos, 1):
+        # Agrupa em blocos de até 25 itens por vez para ir rápido
+        tamanho_bloco = 25
+        processados = 0
+
+        for i in range(0, total, tamanho_bloco):
             if evento_cancelar and evento_cancelar.is_set():
                 return
 
-            try:
-                trad = motor_offline.translate(item)
-                self.cache_traducoes[item] = trad.strip() if trad else item
-            except Exception:
-                self.cache_traducoes[item] = item
+            bloco = unicos[i:i + tamanho_bloco]
+            texto_junto = "\n".join(bloco)
+            resposta = traduzir_texto_lingva(texto_junto)
+            linhas = resposta.split("\n")
 
-            if callback_progresso and (idx % 5 == 0 or idx == total):
-                pct = int((idx / total) * 100)
-                callback_progresso(pct, f"Traduzindo offline: {idx}/{total} ({pct}%)")
+            if len(linhas) == len(bloco):
+                for orig, trad in zip(bloco, linhas):
+                    self.cache_traducoes[orig] = trad.strip() if trad.strip() else orig
+                processados += len(bloco)
+                if callback_progresso:
+                    pct = int((processados / total) * 100)
+                    callback_progresso(pct, f"Traduzindo: {processados}/{total} ({pct}%)")
+            else:
+                for orig in bloco:
+                    if evento_cancelar and evento_cancelar.is_set():
+                        return
+                    self.cache_traducoes[orig] = traduzir_texto_lingva(orig)
+                    processados += 1
+                    if callback_progresso:
+                        pct = int((processados / total) * 100)
+                        callback_progresso(pct, f"Traduzindo: {processados}/{total} ({pct}%)")
 
         if not (evento_cancelar and evento_cancelar.is_set()):
             self._salvar_cache()
-
 
 
 
