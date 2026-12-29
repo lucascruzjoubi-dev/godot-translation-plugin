@@ -6,49 +6,58 @@ const CAMINHO_PYTHON := PASTA_ADDON + "tradutor.py"
 const CAMINHO_ENTRADA_JSON := PASTA_ADDON + "entrada.json"
 const CAMINHO_SAIDA_JSON := PASTA_ADDON + "mapa.json"
 
-# Coloque aqui o caminho exato do seu python.exe oficial (ou "python" se já arrumou o PATH)
+# Coloque aqui o caminho exato do seu python.exe
 const CAMINHO_PYTHON_EXE := "C:/Users/Dell/AppData/Local/Programs/Python/Python313/python.exe"
 
 var dicionario_traducao: Dictionary = {}
+var container_botoes: HBoxContainer
 var botao_traduzir: Button
+var botao_cancelar: Button
 var timer_verificacao: Timer
 var pid_python: int = -1
 
 func _enter_tree() -> void:
-	# Evita duplicar botão se já existir algum
-	if is_instance_valid(botao_traduzir):
-		remove_control_from_container(CONTAINER_TOOLBAR, botao_traduzir)
-		botao_traduzir.queue_free()
+	if is_instance_valid(container_botoes):
+		remove_control_from_container(CONTAINER_TOOLBAR, container_botoes)
+		container_botoes.queue_free()
+
+	container_botoes = HBoxContainer.new()
 
 	botao_traduzir = Button.new()
 	botao_traduzir.text = "Traduzir Projeto"
 	botao_traduzir.pressed.connect(_executar_fluxo_completo)
-	add_control_to_container(CONTAINER_TOOLBAR, botao_traduzir)
+	container_botoes.add_child(botao_traduzir)
 
-	# Timer para vigiar o Python sem congelar o editor do Godot
+	botao_cancelar = Button.new()
+	botao_cancelar.text = "Cancelar"
+	botao_cancelar.visible = false
+	botao_cancelar.modulate = Color(1.0, 0.4, 0.4)
+	botao_cancelar.pressed.connect(_cancelar_traducao)
+	container_botoes.add_child(botao_cancelar)
+
+	add_control_to_container(CONTAINER_TOOLBAR, container_botoes)
+
 	timer_verificacao = Timer.new()
-	timer_verificacao.wait_time = 1.0
+	timer_verificacao.wait_time = 0.5
 	timer_verificacao.timeout.connect(_verificar_conclusao_python)
 	add_child(timer_verificacao)
 
 func _exit_tree() -> void:
+	_cancelar_traducao()
 	if is_instance_valid(timer_verificacao):
 		timer_verificacao.queue_free()
-	if is_instance_valid(botao_traduzir):
-		remove_control_from_container(CONTAINER_TOOLBAR, botao_traduzir)
-		botao_traduzir.queue_free()
+	if is_instance_valid(container_botoes):
+		remove_control_from_container(CONTAINER_TOOLBAR, container_botoes)
+		container_botoes.queue_free()
 
-# ==============================================================================
-# FLUXO PRINCIPAL (SEM CONGELAR O EDITOR)
-# ==============================================================================
 func _executar_fluxo_completo() -> void:
 	if pid_python != -1 and OS.is_process_running(pid_python):
-		print("=== [Auto Translator] O tradutor já está rodando! Aguarde a janela abrir. ===")
 		return
 
 	print("=== [Auto Translator] Coletando nós e arquivos... ===")
-	botao_traduzir.text = "Traduzindo... (Aguarde)"
+	botao_traduzir.text = "Traduzindo..."
 	botao_traduzir.disabled = true
+	botao_cancelar.visible = true
 
 	var dados_entrada := {
 		"projeto_path": ProjectSettings.globalize_path("res://"),
@@ -59,7 +68,7 @@ func _executar_fluxo_completo() -> void:
 	var f_entrada := FileAccess.open(CAMINHO_ENTRADA_JSON, FileAccess.WRITE)
 	if not f_entrada:
 		push_error("Não foi possível criar " + CAMINHO_ENTRADA_JSON)
-		_resetar_botao()
+		_resetar_botoes()
 		return
 	f_entrada.store_string(JSON.stringify(dados_entrada, "\t"))
 	f_entrada.close()
@@ -71,28 +80,33 @@ func _executar_fluxo_completo() -> void:
 	if FileAccess.file_exists(CAMINHO_SAIDA_JSON):
 		DirAccess.remove_absolute(saida_global)
 
-	# Inicia o Python em segundo plano sem travar o Godot
 	pid_python = OS.create_process(CAMINHO_PYTHON_EXE, [py_global, entrada_global, saida_global])
 	if pid_python == -1:
 		push_error("Falha ao iniciar o Python em: " + CAMINHO_PYTHON_EXE)
-		_resetar_botao()
+		_resetar_botoes()
 		return
 
-	print("=== [Auto Translator] Python iniciado (PID: " + str(pid_python) + "). Aguardando revisão... ===")
 	timer_verificacao.start()
 
+func _cancelar_traducao() -> void:
+	if timer_verificacao:
+		timer_verificacao.stop()
+	if pid_python != -1 and OS.is_process_running(pid_python):
+		OS.kill(pid_python)
+		print("=== [Auto Translator] Processo cancelado pelo usuário. ===")
+	pid_python = -1
+	_resetar_botoes()
+
 func _verificar_conclusao_python() -> void:
-	# Enquanto o Python estiver aberto/traduzindo, não faz nada
 	if OS.is_process_running(pid_python):
 		return
 
-	# O Python fechou! Para o timer e verifica se o mapa.json foi salvo
 	timer_verificacao.stop()
 	pid_python = -1
-	_resetar_botao()
+	_resetar_botoes()
 
 	if not FileAccess.file_exists(CAMINHO_SAIDA_JSON):
-		print("=== [Auto Translator] Operação cancelada pelo usuário. ===")
+		print("=== [Auto Translator] Operação cancelada. ===")
 		return
 
 	var json_texto := FileAccess.get_file_as_string(CAMINHO_SAIDA_JSON)
@@ -111,10 +125,12 @@ func _verificar_conclusao_python() -> void:
 	EditorInterface.get_resource_filesystem().scan()
 	print("=== [Auto Translator] Concluído com sucesso! ===")
 
-func _resetar_botao() -> void:
+func _resetar_botoes() -> void:
 	if is_instance_valid(botao_traduzir):
 		botao_traduzir.text = "Traduzir Projeto"
 		botao_traduzir.disabled = false
+	if is_instance_valid(botao_cancelar):
+		botao_cancelar.visible = false
 
 # ==============================================================================
 # COLETA DE NÓS E ARQUIVOS

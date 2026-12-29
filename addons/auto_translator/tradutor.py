@@ -96,7 +96,7 @@ class TradutorProjetoGodot:
         except Exception:
             pass
 
-    def _traduzir_em_lote(self, lista_textos):
+    def _traduzir_em_lote(self, lista_textos, callback_progresso=None, evento_cancelar=None):
         unicos = []
         for t in lista_textos:
             t_limpo = t.strip()
@@ -109,18 +109,22 @@ class TradutorProjetoGodot:
             ):
                 unicos.append(t_limpo)
 
-        if not unicos:
-            print("Tudo já estava no cache!", flush=True)
+        total = len(unicos)
+        if total == 0:
+            if callback_progresso:
+                callback_progresso(100, "Tudo carregado do cache!")
             return
 
-        print(f"Traduzindo {len(unicos)} itens via MyMemory...", flush=True)
         tradutor_mm = MyMemoryTranslator(source='pt-BR', target='en-US')
-
-        # Envia em blocos pequenos (MyMemory tem limite de 500 caracteres por requisição)
+        processados = 0
         bloco_atual = []
         tamanho_chars = 0
 
         def enviar_bloco(itens):
+            nonlocal processados
+            if evento_cancelar and evento_cancelar.is_set():
+                return
+
             texto_junto = "\n".join(itens)
             try:
                 resposta = tradutor_mm.translate(texto_junto)
@@ -128,33 +132,46 @@ class TradutorProjetoGodot:
                 if len(linhas) == len(itens):
                     for orig, trad in zip(itens, linhas):
                         self.cache_traducoes[orig] = trad.strip() if trad.strip() else orig
+                    processados += len(itens)
+                    if callback_progresso:
+                        pct = int((processados / total) * 100)
+                        callback_progresso(pct, f"Traduzindo: {processados}/{total} ({pct}%)")
                     return
             except Exception:
                 pass
 
-            # Fallback item por item se o bloco falhar
             for orig in itens:
+                if evento_cancelar and evento_cancelar.is_set():
+                    return
                 try:
                     t = tradutor_mm.translate(orig)
                     self.cache_traducoes[orig] = t.strip() if t else orig
-                    time.sleep(0.2)
+                    time.sleep(0.15)
                 except Exception:
                     self.cache_traducoes[orig] = orig
 
+                processados += 1
+                if callback_progresso:
+                    pct = int((processados / total) * 100)
+                    callback_progresso(pct, f"Traduzindo: {processados}/{total} ({pct}%)")
+
         for item in unicos:
+            if evento_cancelar and evento_cancelar.is_set():
+                return
             if tamanho_chars + len(item) + 1 > 450 and bloco_atual:
                 enviar_bloco(bloco_atual)
-                time.sleep(0.4)
+                time.sleep(0.3)
                 bloco_atual = []
                 tamanho_chars = 0
             bloco_atual.append(item)
             tamanho_chars += len(item) + 1
 
-        if bloco_atual:
+        if bloco_atual and not (evento_cancelar and evento_cancelar.is_set()):
             enviar_bloco(bloco_atual)
 
-        self._salvar_cache()
-        print("Tradução via MyMemory concluída e salva no cache!", flush=True)
+        if not (evento_cancelar and evento_cancelar.is_set()):
+            self._salvar_cache()
+
 
 
 
@@ -223,7 +240,7 @@ class TradutorProjetoGodot:
         nomes_filtrados = [n for n in nomes if n not in IGNORAR_PALAVRAS and not n.startswith("_") and len(n) > 1]
         return nomes_filtrados, textos
 
-    def processar_projeto(self, dados_entrada):
+    def processar_projeto(self, dados_entrada, callback_progresso=None, evento_cancelar=None):
         caminho_projeto = dados_entrada.get("projeto_path", "")
         lista_nos = dados_entrada.get("nos", [])
         lista_arquivos = dados_entrada.get("arquivos", [])
@@ -401,6 +418,129 @@ def abrir_interface_revisao(tradutor, itens_revisao, caminho_saida_json):
     root.mainloop()
 
 
+def iniciar_app_com_progresso(tradutor, dados, caminho_saida_json):
+    import threading
+
+    root = tk.Tk()
+    root.title("Tradutor de Projeto - Godot")
+    root.geometry("720x520")
+    root.lift()
+    root.attributes("-topmost", True)
+    root.after_idle(root.attributes, "-topmost", False)
+
+    evento_cancelar = threading.Event()
+
+    # Tela de Progresso Inicial
+    frame_progresso = tk.Frame(root)
+    frame_progresso.pack(fill=tk.BOTH, expand=True, padx=40, pady=120)
+
+    lbl_status = tk.Label(frame_progresso, text="Iniciando tradução... 0%", font=("Arial", 12, "bold"))
+    lbl_status.pack(pady=10)
+
+    barra = ttk.Progressbar(frame_progresso, orient=tk.HORIZONTAL, length=450, mode="determinate", maximum=100)
+    barra.pack(pady=15)
+
+    def cancelar_tudo():
+        evento_cancelar.set()
+        root.destroy()
+        sys.exit(0)
+
+    btn_cancelar_prog = tk.Button(
+        frame_progresso, text="Cancelar Tradução", bg="#c62828", fg="white",
+        font=("Arial", 10, "bold"), padx=20, pady=6, command=cancelar_tudo
+    )
+    btn_cancelar_prog.pack(pady=15)
+
+    root.protocol("WM_DELETE_WINDOW", cancelar_tudo)
+
+    def atualizar_progresso(porcentagem, texto):
+        if not evento_cancelar.is_set():
+            root.after(0, lambda: (barra.configure(value=porcentagem), lbl_status.configure(text=texto)))
+
+    def mostrar_tabela_revisao(itens_revisao):
+        frame_progresso.destroy()
+
+        lbl_info = tk.Label(root, text="Dê um duplo clique na coluna 'Tradução' para editar qualquer nome antes de aplicar:", pady=8)
+        lbl_info.pack()
+
+        frame_tabela = tk.Frame(root)
+        frame_tabela.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+
+        colunas = ("tipo", "original", "traduzido")
+        tree = ttk.Treeview(frame_tabela, columns=colunas, show="headings")
+        tree.heading("tipo", text="Tipo")
+        tree.heading("original", text="Nome Original")
+        tree.heading("traduzido", text="Tradução (Editável)")
+        tree.column("tipo", width=90, anchor="center")
+        tree.column("original", width=290)
+        tree.column("traduzido", width=290)
+
+        scrollbar = ttk.Scrollbar(frame_tabela, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(yscroll=scrollbar.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        for tipo, orig, trad in itens_revisao:
+            tree.insert("", tk.END, values=(tipo, orig, trad))
+
+        def ao_duplo_clique(event):
+            item_id = tree.identify_row(event.y)
+            coluna = tree.identify_column(event.x)
+            if not item_id or coluna != "#3":
+                return
+            x, y, largura, altura = tree.bbox(item_id, coluna)
+            valores = tree.item(item_id, "values")
+            entry = tk.Entry(tree)
+            entry.place(x=x, y=y, width=largura, height=altura)
+            entry.insert(0, valores[2])
+            entry.focus()
+
+            def salvar_edicao(event=None):
+                novo_valor = entry.get().strip()
+                if novo_valor:
+                    tree.item(item_id, values=(valores[0], valores[1], novo_valor))
+                entry.destroy()
+
+            entry.bind("<Return>", salvar_edicao)
+            entry.bind("<FocusOut>", salvar_edicao)
+
+        tree.bind("<Double-1>", ao_duplo_clique)
+
+        frame_botoes = tk.Frame(root)
+        frame_botoes.pack(fill=tk.X, padx=10, pady=10)
+
+        def confirmar_e_aplicar():
+            mapa_final = {}
+            for row_id in tree.get_children():
+                _, orig, trad = tree.item(row_id, "values")
+                if orig != trad:
+                    mapa_final[orig] = trad
+
+            tradutor.salvar_scripts_no_projeto(mapa_final)
+            with open(caminho_saida_json, 'w', encoding='utf-8') as f:
+                json.dump(mapa_final, f, ensure_ascii=False, indent=2)
+            root.destroy()
+
+        btn_cancelar = tk.Button(
+            frame_botoes, text="Cancelar", bg="#c62828", fg="white",
+            font=("Arial", 10, "bold"), pady=8, width=15, command=cancelar_tudo
+        )
+        btn_cancelar.pack(side=tk.LEFT, padx=(0, 10))
+
+        btn_confirmar = tk.Button(
+            frame_botoes, text="Confirmar e Aplicar no Godot", bg="#2e7d32", fg="white",
+            font=("Arial", 10, "bold"), pady=8, command=confirmar_e_aplicar
+        )
+        btn_confirmar.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+    def tarefa_background():
+        itens = tradutor.processar_projeto(dados, callback_progresso=atualizar_progresso, evento_cancelar=evento_cancelar)
+        if not evento_cancelar.is_set():
+            root.after(0, lambda: mostrar_tabela_revisao(itens))
+
+    threading.Thread(target=tarefa_background, daemon=True).start()
+    root.mainloop()
+
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit(1)
@@ -413,8 +553,8 @@ if __name__ == "__main__":
         dados = json.load(f)
 
     tradutor = TradutorProjetoGodot(idioma_destino='en', pasta_addon=pasta_do_addon)
-    itens = tradutor.processar_projeto(dados)
-    abrir_interface_revisao(tradutor, itens, caminho_saida)
+    iniciar_app_com_progresso(tradutor, dados, caminho_saida)
+
 
 
 def salvar_scripts_no_projeto(self, mapa_final):
