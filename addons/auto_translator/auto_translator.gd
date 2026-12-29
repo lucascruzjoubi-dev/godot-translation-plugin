@@ -196,8 +196,8 @@ func _aplicar_nas_cenas() -> void:
 				continue
 			
 			# 1. Renomeia apenas a declaração do nó: [node name="Jogador" -> [node name="Player"
-			var busca_no := '[node name="' + antigo + '"'
-			var troca_no := '[node name="' + novo + '"'
+			var busca_no = '[node name="' + antigo + '"'
+			var troca_no = '[node name="' + novo + '"'
 			if conteudo.contains(busca_no):
 				conteudo = conteudo.replace(busca_no, troca_no)
 				alterado = true
@@ -210,8 +210,8 @@ func _aplicar_nas_cenas() -> void:
 				
 			# 3. Atualiza caminhos de arquivos dentro do .tscn (ex: /inimigo.gd" -> /enemy.gd")
 			for ext in [".gd", ".tscn", ".tres", ".res"]:
-				var busca_arq := "/" + antigo + ext + '"'
-				var troca_arq := "/" + novo + ext + '"'
+				var busca_arq = "/" + antigo + ext + '"'
+				var troca_arq = "/" + novo + ext + '"'
 				if conteudo.contains(busca_arq):
 					conteudo = conteudo.replace(busca_arq, troca_arq)
 					alterado = true
@@ -241,8 +241,8 @@ func _renomear_arquivos_recursivo(diretorio: String) -> void:
 		item = dir.get_next()
 		
 	for arq in arquivos_para_renomear:
-		var base := arq.get_basename()
-		var ext := arq.get_extension()
+		var base = arq.get_basename()
+		var ext = arq.get_extension()
 		var novo_base := _traduzir(base)
 		
 		if novo_base != base:
@@ -275,30 +275,7 @@ func _aplicar_nos_scripts() -> void:
 			f.store_string(conteudo)
 			f.close()
 
-func _renomear_arquivos_recursivo(diretorio: String) -> void:
-	var dir := DirAccess.open(diretorio)
-	if not dir:
-		return
-	dir.list_dir_begin()
-	var item := dir.get_next()
-	while item != "":
-		if item.begins_with(".") or item == "addons":
-			item = dir.get_next()
-			continue
-		var caminho_completo := diretorio.path_join(item)
-		if dir.current_is_dir():
-			_renomear_arquivos_recursivo(caminho_completo)
-		else:
-			var base := item.get_basename()
-			var ext := item.get_extension()
-			var novo_base := _traduzir(base)
-			if novo_base != base:
-				var novo_caminho := diretorio.path_join(novo_base + "." + ext)
-				DirAccess.rename_absolute(
-					ProjectSettings.globalize_path(caminho_completo),
-					ProjectSettings.globalize_path(novo_caminho)
-				)
-		item = dir.get_next()
+
 
 func _listar_arquivos(diretorio: String, extensao: String) -> Array[String]:
 	var lista: Array[String] = []
