@@ -181,24 +181,81 @@ func _coletar_nomes_arquivos(diretorio: String) -> Array[String]:
 func _traduzir(texto: String) -> String:
 	return dicionario_traducao.get(texto, texto)
 
+# ==============================================================================
+# APLICAÇÃO SEGURA NAS CENAS (.TSCN), SCRIPTS (.GD) E ARQUIVOS
+# ==============================================================================
 func _aplicar_nas_cenas() -> void:
 	var cenas := _listar_arquivos("res://", ".tscn")
 	for caminho in cenas:
-		var cena := load(caminho) as PackedScene
-		if not cena:
-			continue
-		var raiz := cena.instantiate()
-		_renomear_nos_recursivo(raiz, raiz)
-		var nova_cena := PackedScene.new()
-		if nova_cena.pack(raiz) == OK:
-			ResourceSaver.save(nova_cena, caminho)
-		raiz.queue_free()
+		var conteudo := FileAccess.get_file_as_string(caminho)
+		var alterado := false
+		
+		for antigo in dicionario_traducao.keys():
+			var novo: String = dicionario_traducao[antigo]
+			if antigo == novo or antigo.is_empty():
+				continue
+			
+			# 1. Renomeia apenas a declaração do nó: [node name="Jogador" -> [node name="Player"
+			var busca_no := '[node name="' + antigo + '"'
+			var troca_no := '[node name="' + novo + '"'
+			if conteudo.contains(busca_no):
+				conteudo = conteudo.replace(busca_no, troca_no)
+				alterado = true
+				
+			# 2. Renomeia referências de parentesco: parent="Jogador" ou parent="Jogador/..."
+			if conteudo.contains('parent="' + antigo + '"') or conteudo.contains('parent="' + antigo + '/'):
+				conteudo = conteudo.replace('parent="' + antigo + '"', 'parent="' + novo + '"')
+				conteudo = conteudo.replace('parent="' + antigo + '/', 'parent="' + novo + '/')
+				alterado = true
+				
+			# 3. Atualiza caminhos de arquivos dentro do .tscn (ex: /inimigo.gd" -> /enemy.gd")
+			for ext in [".gd", ".tscn", ".tres", ".res"]:
+				var busca_arq := "/" + antigo + ext + '"'
+				var troca_arq := "/" + novo + ext + '"'
+				if conteudo.contains(busca_arq):
+					conteudo = conteudo.replace(busca_arq, troca_arq)
+					alterado = true
 
-func _renomear_nos_recursivo(no: Node, raiz: Node) -> void:
-	if no == raiz or no.owner == raiz:
-		no.name = _traduzir(no.name)
-	for filho in no.get_children():
-		_renomear_nos_recursivo(filho, raiz)
+		if alterado:
+			var f := FileAccess.open(caminho, FileAccess.WRITE)
+			f.store_string(conteudo)
+			f.close()
+
+func _renomear_arquivos_recursivo(diretorio: String) -> void:
+	var dir := DirAccess.open(diretorio)
+	if not dir:
+		return
+	dir.list_dir_begin()
+	var item := dir.get_next()
+	var arquivos_para_renomear := []
+	
+	while item != "":
+		if item.begins_with(".") or item == "addons":
+			item = dir.get_next()
+			continue
+		var caminho_completo := diretorio.path_join(item)
+		if dir.current_is_dir():
+			_renomear_arquivos_recursivo(caminho_completo)
+		elif not item.ends_with(".uid") and not item.ends_with(".import"):
+			arquivos_para_renomear.append(item)
+		item = dir.get_next()
+		
+	for arq in arquivos_para_renomear:
+		var base := arq.get_basename()
+		var ext := arq.get_extension()
+		var novo_base := _traduzir(base)
+		
+		if novo_base != base:
+			var origem := ProjectSettings.globalize_path(diretorio.path_join(arq))
+			var destino := ProjectSettings.globalize_path(diretorio.path_join(novo_base + "." + ext))
+			
+			# Só renomeia se não existir outro arquivo com o mesmo nome (evita sobrescrever!)
+			if not FileAccess.file_exists(destino):
+				DirAccess.rename_absolute(origem, destino)
+				# Renomeia o .uid correspondente do Godot 4.4+ se existir
+				if FileAccess.file_exists(origem + ".uid"):
+					DirAccess.rename_absolute(origem + ".uid", destino + ".uid")
+
 
 func _aplicar_nos_scripts() -> void:
 	var scripts := _listar_arquivos("res://", ".gd")
