@@ -95,20 +95,28 @@ class TradutorProjetoGodot:
         ]
 
         def traduzir_lingva(texto):
-            codificado = urllib.parse.quote(texto, safe='')
-            for base_url in servidores:
-                if evento_cancelar and evento_cancelar.is_set():
-                    return texto
-                try:
-                    url = f"{base_url}/api/v1/pt/{self.idioma_destino}/{codificado}"
-                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=6) as resp:
-                        dados = json.loads(resp.read().decode("utf-8"))
-                        if "translation" in dados and dados["translation"]:
-                            return dados["translation"].strip()
-                except Exception:
-                    continue
-            return texto
+            if evento_cancelar and evento_cancelar.is_set():
+                return texto
+            try:
+                params = urllib.parse.urlencode({
+                    "client": "gtx",
+                    "sl": "pt",
+                    "tl": self.idioma_destino,
+                    "dt": "t",
+                    "q": texto
+                })
+                host = "translate." + "googleapis.com"
+                url = "https://" + host + "/translate_a/single?" + params
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    dados = json.loads(resp.read().decode("utf-8"))
+                    partes_traduzidas = [bloco[0] for bloco in dados[0] if bloco[0]]
+                    resultado = "".join(partes_traduzidas).strip()
+                    return resultado if resultado else texto
+            except Exception as e:
+                print(f"Erro na requisição: {e}", flush=True)
+                return texto
+
 
         tamanho_bloco = 25
         processados = 0
