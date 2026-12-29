@@ -138,6 +138,7 @@ func _extrair_nos_recursivo(no: Node, raiz: Node, lista: Array[String]) -> void:
 
 func _coletar_nomes_arquivos(diretorio: String) -> Array[String]:
 	var nomes: Array[String] = []
+	var extensoes_ignoradas := ["uid", "import", "png", "jpg", "jpeg", "webp", "svg", "bmp", "tga", "ase", "aseprite"]
 	var dir := DirAccess.open(diretorio)
 	if not dir:
 		return nomes
@@ -150,12 +151,13 @@ func _coletar_nomes_arquivos(diretorio: String) -> Array[String]:
 		var caminho := diretorio.path_join(item)
 		if dir.current_is_dir():
 			nomes.append_array(_coletar_nomes_arquivos(caminho))
-		elif not item.ends_with(".uid") and not item.ends_with(".import"):
+		elif not extensoes_ignoradas.has(item.get_extension().to_lower()):
 			var base := item.get_basename()
 			if not nomes.has(base):
 				nomes.append(base)
 		item = dir.get_next()
 	return nomes
+
 
 # ==============================================================================
 # APLICAÇÃO NAS CENAS (.TSCN), SCRIPTS (.GD) E ARQUIVOS

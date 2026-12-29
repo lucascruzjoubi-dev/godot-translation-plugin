@@ -297,18 +297,19 @@ class TradutorProjetoGodot:
                 vistos.add(var)
 
         for no in lista_nos:
-            # Ignora nomes padrão de classes do Godot (ex: Sprite2D, Area2D, Node2D)
-            if no.endswith(("2D", "3D")) and "_" not in no and no[0].isupper() and len(no.split()) == 1:
+            nome_base_no = re.sub(r'\d+$', '', no)
+            # Ignora classes nativas e qualquer nó que contenha "Sprite" no nome
+            if nome_base_no in CLASSES_NATIVAS_GODOT or "sprite" in no.lower():
                 continue
+
             frase = re.sub(r'([a-z])([A-Z])', r'\1 \2', no).replace("_", " ").strip()
             frases_nos[no] = frase
             todos_textos.append(frase)
 
 
+
         return itens_revisao
 
-
-    
 
 def abrir_interface_revisao(tradutor, itens_revisao, caminho_saida_json):
     root = tk.Tk()
