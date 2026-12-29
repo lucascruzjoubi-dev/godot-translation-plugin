@@ -7,6 +7,8 @@ import unicodedata
 import tkinter as tk
 from tkinter import ttk
 from deep_translator import GoogleTranslator, MyMemoryTranslator
+import argostranslate.translate
+
 
 IGNORAR_PALAVRAS = {
     "if", "elif", "else", "for", "while", "match", "break", "continue", "pass",
@@ -112,62 +114,32 @@ class TradutorProjetoGodot:
         total = len(unicos)
         if total == 0:
             if callback_progresso:
-                callback_progresso(100, "Tudo carregado do cache!")
+                callback_progresso(100, "Tudo carregado do cache! (100%)")
             return
 
-        tradutor_mm = MyMemoryTranslator(source='pt-BR', target='en-US')
-        processados = 0
-        bloco_atual = []
-        tamanho_chars = 0
+        # Carrega o motor offline PT -> EN direto na memória (muito rápido)
+        idiomas = argostranslate.translate.get_installed_languages()
+        pt = next((lang for lang in idiomas if lang.code == "pt"), None)
+        en = next((lang for lang in idiomas if lang.code == self.idioma_destino), None)
+        motor_offline = pt.get_translation(en) if (pt and en) else None
 
-        def enviar_bloco(itens):
-            nonlocal processados
+        if not motor_offline:
+            print("ERRO: Pacote de idioma pt->en do Argos não encontrado!", flush=True)
+            return
+
+        for idx, item in enumerate(unicos, 1):
             if evento_cancelar and evento_cancelar.is_set():
                 return
 
-            texto_junto = "\n".join(itens)
             try:
-                resposta = tradutor_mm.translate(texto_junto)
-                linhas = resposta.split("\n")
-                if len(linhas) == len(itens):
-                    for orig, trad in zip(itens, linhas):
-                        self.cache_traducoes[orig] = trad.strip() if trad.strip() else orig
-                    processados += len(itens)
-                    if callback_progresso:
-                        pct = int((processados / total) * 100)
-                        callback_progresso(pct, f"Traduzindo: {processados}/{total} ({pct}%)")
-                    return
+                trad = motor_offline.translate(item)
+                self.cache_traducoes[item] = trad.strip() if trad else item
             except Exception:
-                pass
+                self.cache_traducoes[item] = item
 
-            for orig in itens:
-                if evento_cancelar and evento_cancelar.is_set():
-                    return
-                try:
-                    t = tradutor_mm.translate(orig)
-                    self.cache_traducoes[orig] = t.strip() if t else orig
-                    time.sleep(0.15)
-                except Exception:
-                    self.cache_traducoes[orig] = orig
-
-                processados += 1
-                if callback_progresso:
-                    pct = int((processados / total) * 100)
-                    callback_progresso(pct, f"Traduzindo: {processados}/{total} ({pct}%)")
-
-        for item in unicos:
-            if evento_cancelar and evento_cancelar.is_set():
-                return
-            if tamanho_chars + len(item) + 1 > 450 and bloco_atual:
-                enviar_bloco(bloco_atual)
-                time.sleep(0.3)
-                bloco_atual = []
-                tamanho_chars = 0
-            bloco_atual.append(item)
-            tamanho_chars += len(item) + 1
-
-        if bloco_atual and not (evento_cancelar and evento_cancelar.is_set()):
-            enviar_bloco(bloco_atual)
+            if callback_progresso and (idx % 5 == 0 or idx == total):
+                pct = int((idx / total) * 100)
+                callback_progresso(pct, f"Traduzindo offline: {idx}/{total} ({pct}%)")
 
         if not (evento_cancelar and evento_cancelar.is_set()):
             self._salvar_cache()
